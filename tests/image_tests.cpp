@@ -5,6 +5,9 @@ import wavsen.image;
 import wavsen.ffi.ffmpeg.base;
 import wavsen.ffi.ffmpeg.image;
 
+#    include "jpeg_orientation.hpp"
+#    include "prepared_image_tests.hpp"
+
 namespace wavsen::tests::image
 {
 
@@ -113,6 +116,136 @@ void jpeg_output_bounds(const Budget& budget) {
     }
 }
 
+void jpeg_orientation(const Budget& budget) {
+    auto make_source = [](Vec<u8> bytes) {
+        return Source::memory(rstd::bytes::Bytes::from_vec(rstd::move(bytes)),
+                              "orientation.jpg"_str)
+            .unwrap();
+    };
+    auto raw_bytes = [&] {
+        return Vec<u8>::from(slice<u8>::from_raw_parts(
+            reinterpret_cast<const rstd::byte*>(OrientationJpeg), usize(sizeof(OrientationJpeg))));
+    };
+    auto oriented = [&](unsigned orientation, bool little, bool malformed = false) {
+        Vec<u8> bytes;
+        for (auto b : array<int, 10> { 255, 216, 255, 225, 0, 34, 69, 120, 105, 102 })
+            bytes.push(u8(b));
+        bytes.push(u8());
+        bytes.push(u8());
+        auto word = [&](unsigned v) {
+            bytes.push(u8(little ? v & 255 : v >> 8));
+            bytes.push(u8(little ? v >> 8 : v & 255));
+        };
+        auto dword = [&](unsigned v) {
+            word(little ? v & 65535 : v >> 16);
+            word(little ? v >> 16 : v & 65535);
+        };
+        word(little ? 0x4949 : 0x4d4d);
+        word(42);
+        dword(malformed ? 0xffffffff : 8);
+        word(1);
+        word(0x112);
+        word(3);
+        dword(1);
+        word(orientation);
+        word(0);
+        dword(0);
+        // A following non-EXIF APP1 must not erase the saved orientation.
+        for (auto b : array<int, 4> { 255, 225, 0, 16 }) bytes.push(u8(b));
+        for (int i = 0; i < 14; ++i) bytes.push(u8());
+        for (usize i(2); i < usize(sizeof(OrientationJpeg)); ++i)
+            bytes.push(u8(OrientationJpeg[i.to_primitive()]));
+        return bytes;
+    };
+    auto cancel = Cancellation::make().unwrap();
+    auto raw    = JpegImage::open(make_source(raw_bytes()), cancel)
+                      .unwrap()
+                      .decode(budget.clone(), cancel)
+                      .unwrap();
+    rstd_assert(raw.width == u32(24) && raw.height == u32(8));
+    for (bool little : array<bool, 2> { false, true }) {
+        for (unsigned orientation = 1; orientation <= 8; ++orientation) {
+            auto jpeg =
+                JpegImage::open(make_source(oriented(orientation, little)), cancel).unwrap();
+            const auto info = jpeg.info();
+            rstd_assert(info.width == u32(orientation >= 5 ? 8 : 24));
+            rstd_assert(info.height == u32(orientation >= 5 ? 24 : 8));
+            auto decoded = jpeg.decode(budget.clone(), cancel).unwrap();
+            rstd_assert(decoded.width == info.width && decoded.height == info.height);
+            rstd_assert(decoded.stride == info.width * u32(4));
+            auto prepared =
+                PreparedImage::open(make_source(oriented(orientation, little)), cancel).unwrap();
+            auto retained = prepared.clone().decode(budget.clone(), cancel).unwrap();
+            rstd_assert(prepared.info().width == info.width &&
+                        prepared.info().height == info.height);
+            rstd_assert(retained.width == decoded.width && retained.height == decoded.height);
+            rstd_assert(rstd::mem::memcmp(retained.pixels.data(),
+                                          decoded.pixels.data(),
+                                          usize(info.width.to_primitive()) *
+                                              usize(info.height.to_primitive()) * usize(4)) == 0);
+            for (unsigned y = 0; y < 8; ++y)
+                for (unsigned x = 0; x < 24; ++x) {
+                    unsigned dx = x, dy = y;
+                    switch (orientation) {
+                    case 2: dx = 23 - x; break;
+                    case 3:
+                        dx = 23 - x;
+                        dy = 7 - y;
+                        break;
+                    case 4: dy = 7 - y; break;
+                    case 5:
+                        dx = y;
+                        dy = x;
+                        break;
+                    case 6:
+                        dx = 7 - y;
+                        dy = x;
+                        break;
+                    case 7:
+                        dx = 7 - y;
+                        dy = 23 - x;
+                        break;
+                    case 8:
+                        dx = y;
+                        dy = 23 - x;
+                        break;
+                    }
+                    rstd_assert(
+                        rstd::mem::memcmp(raw.pixels.data() + y * raw.stride.to_primitive() + x * 4,
+                                          decoded.pixels.data() +
+                                              dy * decoded.stride.to_primitive() + dx * 4,
+                                          usize(4)) == 0);
+                }
+        }
+    }
+    for (unsigned value : array<int, 3> { 0, 9, 65535 }) {
+        auto info = JpegImage::open(make_source(oriented(value, true)), cancel).unwrap().info();
+        rstd_assert(info.width == u32(24) && info.height == u32(8));
+    }
+    auto invalid = JpegImage::open(make_source(oriented(8, true, true)), cancel).unwrap();
+    rstd_assert(invalid.info().width == u32(24));
+    for (usize size; size < usize(243); ++size) {
+        auto bytes = raw_bytes();
+        bytes.truncate(size);
+        rstd_assert(JpegImage::open(make_source(rstd::move(bytes)), cancel).is_err());
+    }
+    Limits limits;
+    limits.probe_bytes = u64(32);
+    rstd_assert(JpegImage::open(make_source(raw_bytes()), cancel, limits).unwrap_err() ==
+                Error::ResourceLimit);
+    limits               = Limits {};
+    limits.source_pixels = u64(191);
+    rstd_assert(JpegImage::open(make_source(raw_bytes()), cancel, limits).unwrap_err() ==
+                Error::ResourceLimit);
+    auto jpeg = JpegImage::open(make_source(oriented(8, false)), cancel).unwrap();
+    auto tiny = Budget::try_make(usize(1)).unwrap();
+    rstd_assert(jpeg.decode(tiny.clone(), cancel).is_err());
+    rstd_assert(tiny.statistics().live_bytes == usize());
+    cancel.cancel();
+    rstd_assert(jpeg.decode(budget.clone(), cancel).unwrap_err() == Error::Cancelled);
+    rstd_assert(JpegImage::open(make_source(raw_bytes()), cancel).unwrap_err() == Error::Cancelled);
+}
+
 void rgba_resize(const Budget& budget) {
     auto data = Vec<u8>::from(
         "P7\nWIDTH 17\nHEIGHT 11\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n"_str
@@ -202,6 +335,9 @@ int run(int argc, char** argv) {
     auto budget = Budget::try_make(usize(256 * 1024 * 1024)).unwrap();
     image_color_conversion(budget);
     jpeg_output_bounds(budget);
+    jpeg_orientation(budget);
+    prepared_image_formats(budget);
+    prepared_image_description(budget);
     rgba_resize(budget);
     rstd_assert(budget.statistics().live_bytes == usize());
     {

@@ -41,17 +41,20 @@ void resize_rgba(const Pixels& source, int sw, int sh, Pixels& target, int w, in
             const auto* top_right    = top_row + right;
             const auto* bottom_left  = bottom_row + left;
             const auto* bottom_right = bottom_row + right;
-            auto interpolate = [&](double tl, double tr, double bl, double br) {
+            auto        interpolate  = [&](double tl, double tr, double bl, double br) {
                 return (tl * (1 - fx) + tr * fx) * (1 - fy) + (bl * (1 - fx) + br * fx) * fy;
             };
-            const auto alpha = interpolate(top_left[3], top_right[3], bottom_left[3], bottom_right[3]);
+            const auto alpha =
+                interpolate(top_left[3], top_right[3], bottom_left[3], bottom_right[3]);
             for (int c = 0; c < 3; ++c) {
                 double value;
                 if constexpr (Straight)
                     value = alpha > 0 ? interpolate(double(top_left[c]) * top_left[3],
-                                                     double(top_right[c]) * top_right[3],
-                                                     double(bottom_left[c]) * bottom_left[3],
-                                                     double(bottom_right[c]) * bottom_right[3]) / alpha : 0;
+                                                    double(top_right[c]) * top_right[3],
+                                                    double(bottom_left[c]) * bottom_left[3],
+                                                    double(bottom_right[c]) * bottom_right[3]) /
+                                            alpha
+                                      : 0;
                 else
                     value = interpolate(top_left[c], top_right[c], bottom_left[c], bottom_right[c]);
                 out[c] = static_cast<rstd::uint8_t>(value + 0.5);
@@ -132,7 +135,8 @@ struct Impl<io::ReadAt, wavsen::image::BytesReader>
         if (offset >= u64(bytes.len().to_primitive())) return Ok(empty {});
         const auto first = usize(offset.to_primitive());
         const auto count = target.capacity().min(bytes.len() - first);
-        target.append(slice<u8>::from_raw_parts(bytes.as_slice().as_raw_ptr() + first.to_primitive(), count));
+        target.append(
+            slice<u8>::from_raw_parts(bytes.as_slice().as_raw_ptr() + first.to_primitive(), count));
         return Ok(empty {});
     }
 };
@@ -162,7 +166,7 @@ auto Source::memory(Pixels pixels, ref<str> name) -> Result<Source, Error> {
 }
 auto Source::memory(rstd::bytes::Bytes bytes, ref<str> name) -> Result<Source, Error> {
     auto length = u64(bytes.len().to_primitive());
-    auto owner = rstd::io::SharedReadAt::try_make(BytesReader { rstd::move(bytes) });
+    auto owner  = rstd::io::SharedReadAt::try_make(BytesReader { rstd::move(bytes) });
     if (owner.is_err()) return Err(Error::ResourceLimit);
     auto range = rstd::io::ReadRange::make(owner.unwrap_unchecked(), u64(), length);
     if (range.is_err()) return Err(Error::InvalidInput);
@@ -186,13 +190,15 @@ struct ImageSession::Impl {
     int                      stream {};
     bool                     flushing {};
     u64                      index;
+    String                   decoder_name;
 
-    Impl(Source s, Budget b, Cancellation c, Limits l)
+    Impl(Source s, Budget b, Cancellation c, Limits l, ref<str> decoder = {})
         : source(rstd::move(s)),
           budget(rstd::move(b)),
           cancellation(rstd::move(c)),
           limits(l),
-          input(source.reader()) {}
+          input(source.reader()),
+          decoder_name(String::make(decoder)) {}
     ~Impl() {
         codec.reset();
         format.reset();
@@ -228,10 +234,10 @@ struct ImageSession::Impl {
         if (result.is_err()) return AVERROR(EIO);
         return static_cast<rstd::int64_t>(result->to_primitive());
     }
-    auto failure() const -> Error {
+    auto failure(int code = 0) const -> Error {
         return cancellation.cancelled() ? Error::Cancelled
                : stopped()              ? Error::ResourceLimit
-                                        : Error::Decode;
+                                        : ffi::ffmpeg::image_decode_error(code);
     }
     bool still_complete {};
     auto next_frame() -> Result<bool, Error> {
@@ -246,7 +252,7 @@ struct ImageSession::Impl {
                 s.metadata.frame_count = s.index;
                 return Ok(false);
             }
-            if (rc != AVERROR(EAGAIN) || s.flushing) return Err(s.failure());
+            if (rc != AVERROR(EAGAIN) || s.flushing) return Err(s.failure(rc));
             do {
                 av_packet_unref(s.packet.get());
                 rc = av_read_frame(s.format.get(), s.packet.get());
@@ -255,10 +261,15 @@ struct ImageSession::Impl {
                 s.flushing = true;
                 rc         = avcodec_send_packet(s.codec.get(), nullptr);
             } else if (rc >= 0) {
+                if (! s.decoder_name.is_empty()) {
+                    auto prepared =
+                        ffi::ffmpeg::image_still_packet(*s.packet.get(), s.decoder_name.as_str());
+                    if (prepared.is_err()) return Err(prepared.unwrap_err_unchecked());
+                }
                 rc = avcodec_send_packet(s.codec.get(), s.packet.get());
             }
             av_packet_unref(s.packet.get());
-            if (rc < 0) return Err(s.failure());
+            if (rc < 0) return Err(s.failure(rc));
         }
         return Ok(true);
     }
@@ -287,7 +298,8 @@ struct ImageSession::Impl {
         av_dict_set(&options,
                     "format_whitelist",
                     "png_pipe,jpeg_pipe,bmp_pipe,ppm_pipe,pgm_pipe,pbm_pipe,pam_pipe,tiff_pipe,"
-                    "webp_pipe,webp,webp_anim,gif,apng,ico,image2pipe,jpegxl_pipe,jpegxl_anim",
+                    "webp_pipe,webp,webp_anim,gif,gif_pipe,psd_pipe,hdr_pipe,apng,ico,image2pipe,"
+                    "jpegxl_pipe,jpegxl_anim",
                     0);
         av_dict_set(&options, "protocol_whitelist", "", 0);
         auto name = rstd::ffi::CString::make(String::make(source.name()));
@@ -297,19 +309,34 @@ struct ImageSession::Impl {
             return Err(Error::InvalidInput);
         }
         const AVInputFormat* input_format {};
-        int                  probed = av_probe_input_buffer2(
-            io, &input_format, name->as_ptr(), nullptr, 0, static_cast<unsigned>(raw->probesize));
-        if (probed < 0) {
-            av_dict_free(&options);
-            avformat_free_context(raw);
-            return Err(stopped() ? failure() : Error::Unsupported);
+        if (decoder_name.is_empty()) {
+            int probed = av_probe_input_buffer2(io,
+                                                &input_format,
+                                                name->as_ptr(),
+                                                nullptr,
+                                                0,
+                                                static_cast<unsigned>(raw->probesize));
+            if (probed < 0) {
+                av_dict_free(&options);
+                avformat_free_context(raw);
+                return Err(stopped() ? failure() : Error::Unsupported);
+            }
+        } else {
+            auto selected =
+                ffi::ffmpeg::image_still_input(*raw, options, decoder_name.as_str(), source.size());
+            if (selected.is_err()) {
+                av_dict_free(&options);
+                avformat_free_context(raw);
+                return Err(selected.unwrap_err_unchecked());
+            }
+            input_format = *selected;
         }
         // image2 owns filename sequences; this session must read only its supplied AVIO.
         if (rstd::ffi::CStr::from_ptr(input_format->name).to_str().unwrap() == "image2"_str)
             input_format = av_find_input_format("image2pipe");
         int opened = avformat_open_input(&raw, name->as_ptr(), input_format, &options);
         av_dict_free(&options);
-        if (opened < 0) return Err(failure());
+        if (opened < 0) return Err(failure(opened));
         format.reset(raw);
         // Probe codec parameters without decoding a duplicate full-resolution frame.
         stream = av_find_best_stream(raw, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
@@ -331,7 +358,8 @@ struct ImageSession::Impl {
         codec->opaque       = &budget;
         codec->get_buffer2  = ffi::ffmpeg::image_get_buffer;
         codec->pkt_timebase = raw->streams[stream]->time_base;
-        if (avcodec_open2(codec.get(), decoder, nullptr) < 0) return Err(failure());
+        auto decoded        = avcodec_open2(codec.get(), decoder, nullptr);
+        if (decoded < 0) return Err(failure(decoded));
         metadata.width  = u32(rstd::cmp::max(params->width, 0));
         metadata.height = u32(rstd::cmp::max(params->height, 0));
         metadata.frame_count =
@@ -361,9 +389,22 @@ auto ImageSession::open(Source source, Budget budget, Cancellation cancellation,
 
 auto ImageSession::info() const -> ImageInfo { return impl_->metadata; }
 
+auto ImageSession::open_still(Source source, Budget budget, Cancellation cancel, Limits limits,
+                              ref<str> decoder_name) -> Result<ImageSession, Error> {
+    auto impl = Box<Impl>::try_make(
+        rstd::move(source), rstd::move(budget), rstd::move(cancel), limits, decoder_name);
+    if (impl.is_err()) return Err(Error::ResourceLimit);
+    auto opened = (*impl)->open();
+    if (opened.is_err()) return Err(opened.unwrap_err_unchecked());
+    return Ok(ImageSession(rstd::move(impl).unwrap()));
+}
+
 auto ImageSession::reset() -> Result<empty, Error> {
-    auto next = open(
-        impl_->source.clone(), impl_->budget.clone(), impl_->cancellation.clone(), impl_->limits);
+    auto next = open_still(impl_->source.clone(),
+                           impl_->budget.clone(),
+                           impl_->cancellation.clone(),
+                           impl_->limits,
+                           impl_->decoder_name.as_str());
     if (next.is_err()) return Err(next.unwrap_err_unchecked());
     *this = next.unwrap_unchecked();
     return Ok(empty {});
@@ -500,10 +541,11 @@ auto ImageSession::next(DecodeRequest request) -> Result<Option<DecodedImage>, E
     const int sw = s.frame->width, sh = s.frame->height;
     if (sw <= 0 || sh <= 0 || u64(sw) * u64(sh) > s.limits.source_pixels)
         return Err(Error::ResourceLimit);
-    s.metadata.width  = u32(sw);
-    s.metadata.height = u32(sh);
-    const bool straight = request.output == DecodeOutput::StraightSrgb;
-    if (straight && ! ffi::ffmpeg::image_is_srgb(*s.frame.get(), request.assume_unmarked_srgb))
+    s.metadata.width    = u32(sw);
+    s.metadata.height   = u32(sh);
+    const bool straight = request.output != DecodeOutput::PremultipliedRgba8;
+    if (request.output == DecodeOutput::StraightSrgb &&
+        ! ffi::ffmpeg::image_is_srgb(*s.frame.get(), request.assume_unmarked_srgb))
         return Err(Error::Unsupported);
     u64 width(request.width.to_primitive()), height(request.height.to_primitive());
     if (width == u64() && height == u64()) {
@@ -549,7 +591,10 @@ auto ImageSession::next(DecodeRequest request) -> Result<Option<DecodedImage>, E
     if (pixels.is_err()) return Err(pixels.unwrap_err_unchecked());
     const auto stride = static_cast<int>(pitch.to_primitive());
     auto       converted =
-        s.scaler.convert(*s.frame.get(), converted_w, converted_h, pixels->data_mut(), stride);
+        s.decoder_name.as_str() == "hdr"_str
+            ? ffi::ffmpeg::image_hdr_rgba(*s.frame.get(), pixels->data_mut(), stride)
+            : s.scaler.convert(
+                  *s.frame.get(), converted_w, converted_h, pixels->data_mut(), stride);
     if (converted.is_err()) return Err(converted.unwrap_err_unchecked());
     // Compact forward while premultiplying; no second full-size output allocation.
     for (int y = 0; y < converted_h; ++y) {

@@ -6,7 +6,7 @@ using namespace rstd::prelude;
 export namespace wavsen::image
 {
 
-using Budget = rstd::alloc::BudgetAllocator<>;
+using Budget = rstd::alloc::BudgetAllocator<rstd::alloc::SharedAllocator>;
 
 enum class Error
 {
@@ -90,7 +90,8 @@ enum class ResizeMode
 enum class DecodeOutput
 {
     PremultipliedRgba8,
-    StraightSrgb
+    StraightSrgb,
+    StraightRgba8
 };
 
 struct DecodeRequest {
@@ -99,10 +100,10 @@ struct DecodeRequest {
     u32        height;
     ResizeMode mode { ResizeMode::Stretch };
     // Optional output bounds, applied proportionally without enlarging; zero is unbounded.
-    u32 max_width;
-    u32 max_height;
+    u32          max_width;
+    u32          max_height;
     DecodeOutput output { DecodeOutput::PremultipliedRgba8 };
-    bool assume_unmarked_srgb {};
+    bool         assume_unmarked_srgb {};
 };
 
 struct DecodedImage {
@@ -113,6 +114,61 @@ struct DecodedImage {
     u64    index;
     u64    duration_us;
     // RGBA8 rows follow the requested output contract; the allocation can include tail padding.
+};
+
+// Owns a lightweight JPEG description; decoding reuses its orientation and source.
+class JpegImage {
+    Source source_;
+    u32    width_, height_, orientation_;
+    Limits limits_;
+    JpegImage(Source source, u32 width, u32 height, u32 orientation, Limits limits)
+        : source_(rstd::move(source)),
+          width_(width),
+          height_(height),
+          orientation_(orientation),
+          limits_(limits) {}
+
+public:
+    static auto open(Source, const Cancellation&, Limits = {}) -> Result<JpegImage, Error>;
+    auto        clone() const -> JpegImage {
+        return JpegImage(source_.clone(), width_, height_, orientation_, limits_);
+    }
+    auto info() const -> ImageInfo;
+    // Full-resolution, orientation-normalized straight RGBA8; no ICC transform.
+    auto decode(Budget, const Cancellation&) const -> Result<DecodedImage, Error>;
+};
+
+enum class ImageFormat
+{
+    Jpeg,
+    Png,
+    Bmp,
+    Gif,
+    Targa,
+    Pgm,
+    Ppm,
+    Psd,
+    Hdr,
+    Tiff,
+    SoftimagePic
+};
+
+class PreparedImage {
+    struct Impl;
+    rstd::sync::Arc<Impl> impl_;
+    explicit PreparedImage(rstd::sync::Arc<Impl>);
+
+public:
+    PreparedImage(PreparedImage&&) noexcept;
+    auto operator=(PreparedImage&&) noexcept -> PreparedImage&;
+    ~PreparedImage();
+    static auto open(Source, const Cancellation&, Limits = {}) -> Result<PreparedImage, Error>;
+    static auto identify(slice<u8>) -> Option<ImageFormat>;
+    auto        clone() const -> PreparedImage;
+    auto        info() const -> ImageInfo;
+    auto        format() const -> ImageFormat;
+    // Full-resolution, orientation-normalized straight RGBA8; no ICC transform.
+    auto decode(Budget, const Cancellation&) const -> Result<DecodedImage, Error>;
 };
 
 enum class PixelFormat
@@ -259,6 +315,9 @@ class ImageSession {
     struct Impl;
     Box<Impl> impl_;
     explicit ImageSession(Box<Impl>);
+    friend class PreparedImage;
+    static auto open_still(Source, Budget, Cancellation, Limits, ref<str> decoder_name)
+        -> Result<ImageSession, Error>;
 
 public:
     ImageSession(ImageSession&&) noexcept;

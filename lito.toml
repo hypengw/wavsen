@@ -9,6 +9,7 @@ name = "wavsen"
 module = "wavsen"
 archive = "wavsen"
 when = [
+  { condition = 'feature.image', source-groups = ["image-jpeg"] },
   { condition = 'feature.video && target.os == "macos"', source-groups = ["apple-video"] },
   { condition = 'feature.audio && target.os == "macos"', source-groups = ["apple-audio"] },
 ]
@@ -46,6 +47,9 @@ path = "glslangValidator"
 sources = ["src/video/apple/metal.mm"]
 [source-groups.apple-audio]
 sources = ["src/audio/backend/coreaudio/process_tap.mm"]
+
+[source-groups.image-jpeg]
+sources = ["src/image/jpeg.cpp", "src/image/prepared.cpp"]
 
 [[when]]
 condition = 'feature.audio && target.os == "macos"'

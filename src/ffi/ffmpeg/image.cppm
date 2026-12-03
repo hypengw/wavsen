@@ -2,6 +2,7 @@ module;
 extern "C" {
 #include <errno.h>
 #include <stdlib.h>
+#include <math.h>
 #include <libavutil/opt.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -24,9 +25,72 @@ export {
 }
 
 using namespace rstd::prelude;
+using namespace rstd::literals;
 
 namespace wavsen::ffi::ffmpeg
 {
+
+export auto image_still_input(AVFormatContext& context, AVDictionary*& options, ref<str> name,
+                              u64 size) -> Result<const AVInputFormat*, image::Error> {
+    auto c_name = rstd::ffi::CString::make(String::make(name));
+    if (c_name.is_err()) return Err(image::Error::ResourceLimit);
+    const auto* decoder = avcodec_find_decoder_by_name(c_name->as_ptr());
+    if (! decoder) return Err(image::Error::Unsupported);
+    const auto* format = av_find_input_format(name == "gif"_str ? "gif" : "image2pipe");
+    if (! format) return Err(image::Error::Unsupported);
+    context.video_codec_id = decoder->id;
+    if (name != "gif"_str) {
+        if (size > u64(INT_MAX)) return Err(image::Error::ResourceLimit);
+        if (av_dict_set_int(&options, "frame_size", static_cast<int64_t>(size.to_primitive()), 0) <
+            0)
+            return Err(image::Error::ResourceLimit);
+    }
+    return Ok(format);
+}
+
+export auto image_still_packet(AVPacket& packet, ref<str> name) -> Result<empty, image::Error> {
+    if (name != "hdr"_str || packet.size < 7) return Ok(empty {});
+    const bool rgbe   = ! memcmp(packet.data, "#?RGBE", 6);
+    const int  prefix = rgbe ? 6 : 10;
+    if (! rgbe && (packet.size < 11 || memcmp(packet.data, "#?RADIANCE", 10))) return Ok(empty {});
+    const bool cr  = packet.data[prefix] == '\r';
+    const int  end = prefix + (cr ? 2 : 1);
+    if (packet.size < end || packet.data[end - 1] != '\n') return Ok(empty {});
+    const int delta = 11 - end, original = packet.size;
+    if (delta > 0) {
+        if (av_grow_packet(&packet, delta) < 0) return Err(image::Error::ResourceLimit);
+    } else if (av_packet_make_writable(&packet) < 0)
+        return Err(image::Error::ResourceLimit);
+    memmove(packet.data + 11, packet.data + end, original - end);
+    memcpy(packet.data, "#?RADIANCE\n", 11);
+    if (delta < 0) av_shrink_packet(&packet, original + delta);
+    return Ok(empty {});
+}
+
+export auto image_hdr_rgba(const AVFrame& frame, uint8_t* output, int stride)
+    -> Result<empty, image::Error> {
+    if (frame.format != AV_PIX_FMT_GBRPF32) return Err(image::Error::Unsupported);
+    for (int y = 0; y < frame.height; ++y) {
+        const auto* red   = reinterpret_cast<const float*>(frame.data[2] + y * frame.linesize[2]);
+        const auto* green = reinterpret_cast<const float*>(frame.data[0] + y * frame.linesize[0]);
+        const auto* blue  = reinterpret_cast<const float*>(frame.data[1] + y * frame.linesize[1]);
+        auto*       row   = output + size_t(y) * stride;
+        for (int x = 0; x < frame.width; ++x) {
+            const float channels[] { red[x], green[x], blue[x] };
+            for (int c = 0; c < 3; ++c) {
+                const auto value  = channels[c];
+                const auto mapped = value > 0 ? pow(double(value), 1.0f / 2.2f) * 255 + 0.5 : 0;
+                row[x * 4 + c]    = static_cast<uint8_t>(mapped < 255 ? mapped : 255);
+            }
+            row[x * 4 + 3] = 255;
+        }
+    }
+    return Ok(empty {});
+}
+
+export auto image_decode_error(int code) -> image::Error {
+    return code == AVERROR(ENOMEM) ? image::Error::ResourceLimit : image::Error::Decode;
+}
 
 export auto image_is_srgb(const AVFrame& frame, bool assume_unmarked) -> bool {
     if (av_frame_get_side_data(&frame, AV_FRAME_DATA_ICC_PROFILE)) return false;
