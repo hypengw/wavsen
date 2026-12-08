@@ -7,6 +7,7 @@ extern "C" {
 #include <libavutil/avutil.h>
 #include <libavutil/buffer.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/cpu.h>
 #include <libavutil/error.h>
 #include <libavutil/dict.h>
 #include <libavutil/frame.h>
@@ -125,6 +126,7 @@ export {
     using ::av_hwframe_map;
     using ::av_hwframe_transfer_data;
 
+    using ::av_cpu_count;
     using ::av_get_pix_fmt_name;
     using ::av_pix_fmt_desc_get;
 

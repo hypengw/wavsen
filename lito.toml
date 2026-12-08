@@ -69,6 +69,7 @@ sources = [
   "tests/stream_decoder_rate_tests.cpp",
   "tests/decode_owner_tests.cpp",
   "tests/presenter_tests.cpp",
+  "tests/decode_thread_count_tests.cpp",
   "tests/image_tests.cpp",
   "tests/still_tests.cpp",
   "tests/container_tests.cpp",

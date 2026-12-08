@@ -23,6 +23,16 @@ struct ProbeResult {
     u32 height;
 };
 
+namespace detail
+{
+/* Worker count for software decode. Frame threading keeps one frame per worker in
+ * flight, so the count is capped by the source extent and the per-frame buffer size;
+ * a non-positive cpu_count means the caller could not query the CPU count. Codecs
+ * using AV_CODEC_CAP_OTHER_THREADS (libdav1d, libvpx) treat the same field as their
+ * library-level count, so the cap applies there too. */
+auto sw_decode_thread_count(int width, int height, int frame_bytes, int cpu_count) -> int;
+} // namespace detail
+
 enum class NextFrame
 {
     Ok,

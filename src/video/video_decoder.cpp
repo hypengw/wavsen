@@ -938,6 +938,24 @@ auto VideoDecoder::open_from_stream(InputStreamFactory make_stream, u32 target_w
     return Ok(rstd::move(decoder).unwrap());
 }
 
+auto detail::sw_decode_thread_count(int width, int height, int frame_bytes, int cpu_count) -> int {
+    constexpr long long k1080pPixels = 2'100'000;
+    constexpr long long k4kPixels    = 9'000'000;
+
+    const auto pixels  = static_cast<long long>(width) * static_cast<long long>(height);
+    int        threads = pixels <= k1080pPixels ? 4 : pixels <= k4kPixels ? 6 : 4;
+    /* One frame per worker is kept in flight; keep that buffer under a fixed budget so
+     * 10-bit and 5K/8K streams do not reserve hundreds of MB of frame threads. */
+    constexpr int kFrameBufferBudget = 112 * 1024 * 1024;
+    if (frame_bytes > 0) {
+        int budget_threads = kFrameBufferBudget / frame_bytes;
+        if (budget_threads < 2) budget_threads = 2;
+        if (threads > budget_threads) threads = budget_threads;
+    }
+    if (cpu_count > 0 && threads > cpu_count) threads = cpu_count;
+    return threads;
+}
+
 auto VideoDecoder::build_internal(InputSpec input, u32 target_width, u32 target_height, bool loop,
                                   void* prebuilt_hwdevice_value, FrameKind requested_kind,
                                   Error* err) -> Option<Box<VideoDecoder>> {
@@ -1067,6 +1085,13 @@ auto VideoDecoder::build_internal(InputSpec input, u32 target_width, u32 target_
         return None();
     }
     self->state_->cctx->pkt_timebase = st->time_base;
+
+    if (! self->state_->hwd) {
+        const auto frame_bytes = ::av_image_get_buffer_size(
+            static_cast<AVPixelFormat>(par->format), par->width, par->height, 1);
+        self->state_->cctx->thread_count =
+            detail::sw_decode_thread_count(par->width, par->height, frame_bytes, ::av_cpu_count());
+    }
 
     /* Hand the codec its own ref on the hwdevice the trial loop picked
      * (if any). Sw mode has hwd == nullptr — codec stays sw. */
