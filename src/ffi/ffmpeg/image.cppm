@@ -198,7 +198,7 @@ export int image_get_buffer(AVCodecContext* codec, AVFrame* frame, int flags) {
     auto owner = rstd::sync::Arc<image::Pixels>::try_make(memory.unwrap_unchecked());
     if (owner.is_err()) return AVERROR(ENOMEM);
     auto  pixels  = owner.unwrap_unchecked();
-    auto* data    = pixels->data_mut();
+    auto* data    = pixels.get_mut().unwrap()->data_mut();
     auto  raw     = rstd::move(pixels).into_raw();
     auto* opaque  = raw.into_raw();
     frame->buf[0] = av_buffer_create(data, bytes + 64, release_image_pixels, opaque, 0);
