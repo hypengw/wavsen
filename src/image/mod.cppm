@@ -67,6 +67,9 @@ public:
     static auto memory(Pixels, ref<str> name = {}) -> Result<Source, Error>;
     static auto memory(rstd::bytes::Bytes, ref<str> name = {}) -> Result<Source, Error>;
     static auto reader(rstd::io::ReadRange range) -> Source { return Source(rstd::move(range)); }
+    static auto reader(rstd::io::ReadRange range, ref<str> name) -> Source {
+        return Source(rstd::move(range), String::make(name));
+    }
     auto        clone() const -> Source { return Source(range_.clone(), name_.clone()); }
     auto        name() const -> ref<str> { return name_.as_str(); }
     auto        reader() const -> rstd::io::RangeReader { return range_.reader(); }
