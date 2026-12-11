@@ -1067,8 +1067,9 @@ auto VideoDecoder::build_internal(InputSpec input, u32 target_width, u32 target_
      * no hardware accelerator picked up the stream. Prefer libdav1d for
      * the pure-sw case so disabling hwdec actually works on AV1. */
     const AVCodec* dec = nullptr;
-    if (par->codec_id == AV_CODEC_ID_AV1 && requested_kind == FrameKind::Sw) {
-        dec = avcodec_find_decoder_by_name("libdav1d");
+    if (par->codec_id == AV_CODEC_ID_AV1) {
+        // FFmpeg lists libdav1d first, and it has no hwaccels: ask for each by name.
+        dec = avcodec_find_decoder_by_name(requested_kind == FrameKind::Sw ? "libdav1d" : "av1");
     }
     if (! dec) dec = avcodec_find_decoder(par->codec_id);
     if (! dec) {
