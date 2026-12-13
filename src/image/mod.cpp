@@ -262,8 +262,8 @@ struct ImageSession::Impl {
                 rc         = avcodec_send_packet(s.codec.get(), nullptr);
             } else if (rc >= 0) {
                 if (! s.decoder_name.is_empty()) {
-                    auto prepared =
-                        ffi::ffmpeg::image_still_packet(*s.packet.get(), s.decoder_name.as_str());
+                    auto prepared = ffi::ffmpeg::image_prepared_packet(*s.packet.get(),
+                                                                       s.decoder_name.as_str());
                     if (prepared.is_err()) return Err(prepared.unwrap_err_unchecked());
                 }
                 rc = avcodec_send_packet(s.codec.get(), s.packet.get());
@@ -322,8 +322,8 @@ struct ImageSession::Impl {
                 return Err(stopped() ? failure() : Error::Unsupported);
             }
         } else {
-            auto selected =
-                ffi::ffmpeg::image_still_input(*raw, options, decoder_name.as_str(), source.size());
+            auto selected = ffi::ffmpeg::image_prepared_input(
+                *raw, options, decoder_name.as_str(), source.size());
             if (selected.is_err()) {
                 av_dict_free(&options);
                 avformat_free_context(raw);
@@ -379,18 +379,15 @@ ImageSession::~ImageSession()                                          = default
 
 auto ImageSession::open(Source source, Budget budget, Cancellation cancellation, Limits limits)
     -> Result<ImageSession, Error> {
-    auto impl = Box<Impl>::try_make(
-        rstd::move(source), rstd::move(budget), rstd::move(cancellation), limits);
-    if (impl.is_err()) return Err(Error::ResourceLimit);
-    auto result = (*impl)->open();
-    if (result.is_err()) return Err(result.unwrap_err_unchecked());
-    return Ok(ImageSession(impl.unwrap_unchecked()));
+    return open_with_decoder(
+        rstd::move(source), rstd::move(budget), rstd::move(cancellation), limits, {});
 }
 
 auto ImageSession::info() const -> ImageInfo { return impl_->metadata; }
 
-auto ImageSession::open_still(Source source, Budget budget, Cancellation cancel, Limits limits,
-                              ref<str> decoder_name) -> Result<ImageSession, Error> {
+auto ImageSession::open_with_decoder(Source source, Budget budget, Cancellation cancel,
+                                     Limits limits, ref<str> decoder_name)
+    -> Result<ImageSession, Error> {
     auto impl = Box<Impl>::try_make(
         rstd::move(source), rstd::move(budget), rstd::move(cancel), limits, decoder_name);
     if (impl.is_err()) return Err(Error::ResourceLimit);
@@ -400,11 +397,11 @@ auto ImageSession::open_still(Source source, Budget budget, Cancellation cancel,
 }
 
 auto ImageSession::reset() -> Result<empty, Error> {
-    auto next = open_still(impl_->source.clone(),
-                           impl_->budget.clone(),
-                           impl_->cancellation.clone(),
-                           impl_->limits,
-                           impl_->decoder_name.as_str());
+    auto next = open_with_decoder(impl_->source.clone(),
+                                  impl_->budget.clone(),
+                                  impl_->cancellation.clone(),
+                                  impl_->limits,
+                                  impl_->decoder_name.as_str());
     if (next.is_err()) return Err(next.unwrap_err_unchecked());
     *this = next.unwrap_unchecked();
     return Ok(empty {});

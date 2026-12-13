@@ -30,8 +30,8 @@ using namespace rstd::literals;
 namespace wavsen::ffi::ffmpeg
 {
 
-export auto image_still_input(AVFormatContext& context, AVDictionary*& options, ref<str> name,
-                              u64 size) -> Result<const AVInputFormat*, image::Error> {
+export auto image_prepared_input(AVFormatContext& context, AVDictionary*& options, ref<str> name,
+                                 u64 size) -> Result<const AVInputFormat*, image::Error> {
     auto c_name = rstd::ffi::CString::make(String::make(name));
     if (c_name.is_err()) return Err(image::Error::ResourceLimit);
     const auto* decoder = avcodec_find_decoder_by_name(c_name->as_ptr());
@@ -48,7 +48,7 @@ export auto image_still_input(AVFormatContext& context, AVDictionary*& options, 
     return Ok(format);
 }
 
-export auto image_still_packet(AVPacket& packet, ref<str> name) -> Result<empty, image::Error> {
+export auto image_prepared_packet(AVPacket& packet, ref<str> name) -> Result<empty, image::Error> {
     if (name != "hdr"_str || packet.size < 7) return Ok(empty {});
     const bool rgbe   = ! memcmp(packet.data, "#?RGBE", 6);
     const int  prefix = rgbe ? 6 : 10;

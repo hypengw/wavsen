@@ -254,6 +254,11 @@ struct PreparedImage::Impl {
           jpeg(rstd::move(image)),
           decoder(rstd::move(name)),
           format(f) {}
+
+    auto session(Budget budget, const Cancellation& cancel) const -> Result<ImageSession, Error> {
+        return ImageSession::open_with_decoder(
+            source.clone(), rstd::move(budget), cancel.clone(), limits, decoder);
+    }
 };
 
 PreparedImage::PreparedImage(rstd::sync::Arc<Impl> impl): impl_(rstd::move(impl)) {}
@@ -297,11 +302,16 @@ auto PreparedImage::open(Source source, const Cancellation& cancel, Limits limit
 auto PreparedImage::info() const -> ImageInfo { return impl_->info; }
 auto PreparedImage::format() const -> ImageFormat { return impl_->format; }
 
+auto PreparedImage::open_animation(Budget budget, const Cancellation& cancel) const
+    -> Result<ImageSession, Error> {
+    if (impl_->format != ImageFormat::Gif) return Err(Error::Unsupported);
+    return impl_->session(rstd::move(budget), cancel);
+}
+
 auto PreparedImage::decode(Budget budget, const Cancellation& cancel) const
     -> Result<DecodedImage, Error> {
     if (impl_->jpeg) return impl_->jpeg->decode(rstd::move(budget), cancel);
-    auto session = rstd_try(ImageSession::open_still(
-        impl_->source.clone(), budget.clone(), cancel.clone(), impl_->limits, impl_->decoder));
+    auto session = rstd_try(impl_->session(rstd::move(budget), cancel));
     auto image   = rstd_try(session.next({ .output = DecodeOutput::StraightRgba8 }));
     if (image.is_none() || image->width != impl_->info.width || image->height != impl_->info.height)
         return Err(Error::Decode);

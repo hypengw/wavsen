@@ -337,6 +337,7 @@ int run(int argc, char** argv) {
     jpeg_output_bounds(budget);
     jpeg_orientation(budget);
     prepared_image_formats(budget);
+    prepared_gif_animation(budget);
     prepared_image_description(budget);
     rgba_resize(budget);
     rstd_assert(budget.statistics().live_bytes == usize());

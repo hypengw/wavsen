@@ -156,6 +156,8 @@ enum class ImageFormat
     SoftimagePic
 };
 
+class ImageSession;
+
 class PreparedImage {
     struct Impl;
     rstd::sync::Arc<Impl> impl_;
@@ -172,6 +174,8 @@ public:
     auto        format() const -> ImageFormat;
     // Full-resolution, orientation-normalized straight RGBA8; no ICC transform.
     auto decode(Budget, const Cancellation&) const -> Result<DecodedImage, Error>;
+    // GIF sessions may contain just one frame. Playback and looping belong to the caller.
+    auto open_animation(Budget, const Cancellation&) const -> Result<ImageSession, Error>;
 };
 
 enum class PixelFormat
@@ -319,7 +323,7 @@ class ImageSession {
     Box<Impl> impl_;
     explicit ImageSession(Box<Impl>);
     friend class PreparedImage;
-    static auto open_still(Source, Budget, Cancellation, Limits, ref<str> decoder_name)
+    static auto open_with_decoder(Source, Budget, Cancellation, Limits, ref<str> decoder_name)
         -> Result<ImageSession, Error>;
 
 public:

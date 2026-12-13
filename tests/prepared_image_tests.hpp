@@ -191,6 +191,48 @@ struct Impl<io::ReadAt, wavsen::tests::image::PreparedReadAt>
 
 namespace wavsen::tests::image
 {
+void prepared_gif_animation(const Budget& budget) {
+    // 3x1 canvas. The middle frame replaces one transparent pixel and restores it on disposal.
+    constexpr rstd::uint8_t bytes[] {
+        'G',  'I',  'F',  '8', '9', 'a',  3, 0, 1,    0,    0x81, 0, 0,    0,    0,    0,
+        255,  0,    0,    0,   255, 0,    0, 0, 255,  0x21, 0xf9, 4, 5,    7,    0,    0,
+        0,    0x2c, 0,    0,   0,   0,    3, 0, 1,    0,    0,    2, 3,    0x0c, 0x88, 2,
+        0,    0x21, 0xf9, 4,   13,  50,   0, 0, 0,    0x2c, 1,    0, 0,    0,    1,    0,
+        1,    0,    0,    2,   2,   0x54, 1, 0, 0x21, 0xf9, 4,    5, 9,    0,    0,    0,
+        0x2c, 2,    0,    0,   0,   1,    0, 1, 0,    0,    2,    2, 0x5c, 1,    0,    0x3b
+    };
+    auto directory = rstd::fs::TempDir::make("wavsen-gif"_str).unwrap();
+    auto path      = rstd::path::PathBuf::from(directory.path()).join("picture"_str);
+    auto cancel    = Cancellation::make().unwrap();
+    rstd::fs::write(path.as_path(), image_bytes(bytes).as_slice()).unwrap();
+    auto prepared = PreparedImage::open(
+                        Source::file(path.as_path()).unwrap(), cancel, { .probe_bytes = u64(128) })
+                        .unwrap();
+    rstd::fs::remove_file(path.as_path()).unwrap();
+    rstd_assert(prepared.format() == ImageFormat::Gif);
+    auto session = prepared.open_animation(budget.clone(), cancel).unwrap();
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass) session.reset().unwrap();
+        for (int index = 0; index < 3; ++index) {
+            auto frame = session.next({ .output = DecodeOutput::StraightRgba8 }).unwrap().unwrap();
+            rstd_assert(frame.index == u64(index));
+            rstd_assert(frame.width == u32(3) && frame.height == u32(1) && frame.stride == u32(12));
+            rstd_assert(frame.duration_us == u64(index == 0 ? 70000 : index == 1 ? 500000 : 90000));
+            const auto* p = frame.pixels.data();
+            rstd_assert(p[0] == 255 && p[3] == 255);
+            rstd_assert(index == 1 ? p[5] == 255 && p[7] == 255 : p[7] == 0);
+            rstd_assert(index == 2 ? p[10] == 255 && p[11] == 255 : p[11] == 0);
+        }
+        rstd_assert(session.next().unwrap().is_none());
+        rstd_assert(session.info().frame_count == u64(3));
+    }
+    auto still = PreparedImage::open(prepared_source(prepared_ppm()), cancel).unwrap();
+    rstd_assert(still.open_animation(budget.clone(), cancel).unwrap_err() == Error::Unsupported);
+    cancel.cancel();
+    rstd_assert(prepared.open_animation(budget.clone(), cancel).unwrap_err() == Error::Cancelled);
+    rstd_assert(session.reset().unwrap_err() == Error::Cancelled);
+}
+
 void prepared_image_formats(const Budget& budget) {
     struct Fixture {
         ref<str> name;
