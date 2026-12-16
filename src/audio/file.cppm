@@ -170,8 +170,9 @@ struct Impl<wavsen::audio::MediaIo, default_tag<T>> : ImplBase<T> {
     void close() noexcept {}
 };
 
-template<class T>
-struct Impl<wavsen::audio::MediaIo, in_class_default_tag<T>> : ImplBase<in_class_default_tag<T>> {
+template<class... Args>
+struct Impl<wavsen::audio::MediaIo, in_class_default_tag<Args...>>
+    : ImplBase<in_class_default_tag<Args...>> {
     void release(u64) noexcept {}
     void keep_alive() {}
     void close() noexcept {}
