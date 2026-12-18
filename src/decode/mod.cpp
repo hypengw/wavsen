@@ -60,19 +60,25 @@ void compute_target(int src_w, int src_h, u32 max_edge, u32& tw, u32& th) {
     }
 }
 
-} // namespace
+constexpr int max_pixels = 268435456;
 
-auto probe_media(ref<str> path, const ProbeOptions& opts) -> Result<MediaInfo, Error> {
+struct Deadline {
+    rstd::time::Instant started = rstd::time::Instant::now();
+    u64                 limit;
+
+    bool expired() const { return started.elapsed().as_millis() >= limit; }
+    static int interrupted(void* opaque) { return static_cast<Deadline*>(opaque)->expired(); }
+};
+
+struct VideoInput {
+    FmtCtxPtr format;
+    int       stream;
+};
+
+auto open_video(ref<str> path, const ProbeOptions& opts, Deadline& deadline)
+    -> Result<VideoInput, Error> {
     if (path.is_empty() || opts.operation_ms == u64() || opts.probe_bytes == u64())
         return Err(mk(ErrorKind::InvalidArgs, "probe requires a local path and limits"));
-    struct Deadline {
-        rstd::time::Instant started = rstd::time::Instant::now();
-        u64                 limit;
-        static int          interrupted(void* opaque) {
-            auto& self = *static_cast<Deadline*>(opaque);
-            return self.started.elapsed().as_millis() >= self.limit;
-        }
-    } deadline { .limit = opts.operation_ms };
     auto name = rstd::ffi::CString::make(String::make(path));
     if (name.is_err()) return Err(mk(ErrorKind::InvalidArgs, "invalid path"));
     auto* raw = avformat_alloc_context();
@@ -92,7 +98,7 @@ auto probe_media(ref<str> path, const ProbeOptions& opts) -> Result<MediaInfo, E
     for (unsigned i = 0; i < format->nb_streams; ++i) {
         AVDictionary* decoder_option = nullptr;
         av_dict_set(&decoder_option, "threads", "1", 0);
-        av_dict_set(&decoder_option, "max_pixels", "268435456", 0);
+        av_dict_set_int(&decoder_option, "max_pixels", max_pixels, 0);
         decoder_options.push(rstd::move(decoder_option));
     }
     avformat_find_stream_info(format.get(),
@@ -100,25 +106,44 @@ auto probe_media(ref<str> path, const ProbeOptions& opts) -> Result<MediaInfo, E
     for (auto& option : decoder_options) av_dict_free(&option);
     int stream = av_find_best_stream(format.get(), AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
     if (stream < 0) return Err(mk(ErrorKind::NoVideoStream, "no video/image stream"));
-    auto* parameters = format->streams[stream]->codecpar;
-    if (parameters->width > 0 && parameters->height > 0)
-        return Ok(MediaInfo { u32(parameters->width), u32(parameters->height) });
+    return Ok(VideoInput { rstd::move(format), stream });
+}
+
+auto open_decoder(AVStream* stream) -> Result<CodecCtxPtr, Error> {
+    auto* parameters = stream->codecpar;
     auto* decoder = avcodec_find_decoder(parameters->codec_id);
     if (! decoder) return Err(mk(ErrorKind::DecoderInit, "decoder unavailable"));
     CodecCtxPtr codec(avcodec_alloc_context3(decoder));
     if (! codec || avcodec_parameters_to_context(codec.get(), parameters) < 0)
         return Err(mk(ErrorKind::DecoderInit, "cannot configure decoder"));
     codec->thread_count = 1;
-    codec->max_pixels   = 268435456;
+    codec->max_pixels   = max_pixels;
+    codec->pkt_timebase = stream->time_base;
     if (avcodec_open2(codec.get(), decoder, nullptr) < 0)
         return Err(mk(ErrorKind::DecoderInit, "cannot open decoder"));
+    return Ok(rstd::move(codec));
+}
+
+} // namespace
+
+auto probe_media(ref<str> path, const ProbeOptions& opts) -> Result<MediaInfo, Error> {
+    Deadline deadline { .limit = opts.operation_ms };
+    auto     input = open_video(path, opts, deadline);
+    if (! input) return Err(rstd::move(input).unwrap_err());
+    auto* stream     = input->format->streams[input->stream];
+    auto* parameters = stream->codecpar;
+    if (parameters->width > 0 && parameters->height > 0)
+        return Ok(MediaInfo { u32(parameters->width), u32(parameters->height) });
+    auto decoder = open_decoder(stream);
+    if (! decoder) return Err(rstd::move(decoder).unwrap_err());
+    auto&     codec = *decoder;
     PacketPtr packet(av_packet_alloc());
     FramePtr  frame(av_frame_alloc());
     if (! packet || ! frame) return Err(mk(ErrorKind::DecodeFailed, "cannot allocate frame"));
-    for (int i = 0; i < 64 && ! Deadline::interrupted(&deadline); ++i) {
-        rc = av_read_frame(format.get(), packet.get());
+    for (int i = 0; i < 64 && ! deadline.expired(); ++i) {
+        int rc = av_read_frame(input->format.get(), packet.get());
         if (rc < 0) break;
-        if (packet->stream_index == stream) {
+        if (packet->stream_index == input->stream) {
             rc = avcodec_send_packet(codec.get(), packet.get());
             if (rc >= 0 && avcodec_receive_frame(codec.get(), frame.get()) == 0 &&
                 frame->width > 0 && frame->height > 0)
@@ -134,47 +159,16 @@ auto extract_thumbnail(ref<str> path, const ThumbOptions& opts) -> Result<RgbaIm
         return Err(mk(ErrorKind::InvalidArgs, "max_edge must be non-zero"));
     }
 
-    auto path_c   = rstd::ffi::CString::make(String::make(path)).unwrap();
-    auto path_raw = path_c.as_ptr();
-
-    AVFormatContext* raw_fmt = nullptr;
-    if (int rc = avformat_open_input(&raw_fmt, path_raw, nullptr, nullptr); rc < 0) {
-        return Err(
-            mk(ErrorKind::OpenFailed, rstd::format("avformat_open_input: {}", av_err_str(rc))));
-    }
-    FmtCtxPtr fmt(raw_fmt);
-
-    if (int rc = avformat_find_stream_info(fmt.get(), nullptr); rc < 0) {
-        return Err(mk(ErrorKind::OpenFailed,
-                      rstd::format("avformat_find_stream_info: {}", av_err_str(rc))));
-    }
-
-    int video_idx = av_find_best_stream(fmt.get(), AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
-    if (video_idx < 0) {
-        return Err(mk(ErrorKind::NoVideoStream, "no video/image stream in file"));
-    }
-
-    AVStream*          st  = fmt->streams[video_idx];
-    AVCodecParameters* par = st->codecpar;
-
-    const AVCodec* dec = avcodec_find_decoder(par->codec_id);
-    if (! dec) {
-        return Err(mk(ErrorKind::DecoderInit,
-                      rstd::format("no decoder for codec {}", avcodec_get_name(par->codec_id))));
-    }
-
-    CodecCtxPtr cctx(avcodec_alloc_context3(dec));
-    if (! cctx) {
-        return Err(mk(ErrorKind::DecoderInit, "avcodec_alloc_context3 failed"));
-    }
-    if (int rc = avcodec_parameters_to_context(cctx.get(), par); rc < 0) {
-        return Err(mk(ErrorKind::DecoderInit,
-                      rstd::format("avcodec_parameters_to_context: {}", av_err_str(rc))));
-    }
-    cctx->pkt_timebase = st->time_base;
-    if (int rc = avcodec_open2(cctx.get(), dec, nullptr); rc < 0) {
-        return Err(mk(ErrorKind::DecoderInit, rstd::format("avcodec_open2: {}", av_err_str(rc))));
-    }
+    const ProbeOptions limits {};
+    Deadline           deadline { .limit = limits.operation_ms };
+    auto               input = open_video(path, limits, deadline);
+    if (! input) return Err(rstd::move(input).unwrap_err());
+    auto& fmt       = input->format;
+    int   video_idx = input->stream;
+    auto* st        = fmt->streams[video_idx];
+    auto  decoder   = open_decoder(st);
+    if (! decoder) return Err(rstd::move(decoder).unwrap_err());
+    auto& cctx = *decoder;
 
     // Seek to a sensible thumbnail target if the source is long enough. Failure
     // here is non-fatal — falling through decodes from the start.
@@ -205,6 +199,8 @@ auto extract_thumbnail(ref<str> path, const ThumbOptions& opts) -> Result<RgbaIm
 
     bool got_frame = false;
     while (! got_frame) {
+        if (deadline.expired())
+            return Err(mk(ErrorKind::DecodeFailed, "thumbnail deadline exceeded"));
         int rc = av_read_frame(fmt.get(), pkt.get());
         if (rc == AVERROR_EOF) {
             avcodec_send_packet(cctx.get(), nullptr);
