@@ -322,6 +322,7 @@ class ImageSession {
     struct Impl;
     Box<Impl> impl_;
     explicit ImageSession(Box<Impl>);
+    friend class JpegImage;
     friend class PreparedImage;
     static auto open_with_decoder(Source, Budget, Cancellation, Limits, ref<str> decoder_name)
         -> Result<ImageSession, Error>;

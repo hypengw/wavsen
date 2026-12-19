@@ -280,7 +280,7 @@ auto PreparedImage::open(Source source, const Cancellation& cancel, Limits limit
     if (identify(slice<u8>::from_raw_parts(reinterpret_cast<const byte*>(magic), usize(3))) ==
         Some(ImageFormat::Jpeg)) {
         jpeg   = Some(rstd_try(JpegImage::open(source.clone(), cancel, limits)));
-        header = { jpeg->info(), "mjpeg"_str, ImageFormat::Jpeg };
+        header = { jpeg->info(), {}, ImageFormat::Jpeg };
     } else {
         header = rstd_try(describe(reader, source));
     }

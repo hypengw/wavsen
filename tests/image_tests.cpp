@@ -163,6 +163,18 @@ void jpeg_orientation(const Budget& budget) {
                       .decode(budget.clone(), cancel)
                       .unwrap();
     rstd_assert(raw.width == u32(24) && raw.height == u32(8));
+    {
+        // The JPEG header fits below the minimum buffer for FFmpeg's input probe.
+        auto prepared = PreparedImage::open(prepared_source(raw_bytes()),
+                                            cancel,
+                                            { .probe_bytes = u64(sizeof(OrientationJpeg)) })
+                            .unwrap();
+        rstd_assert(prepared.format() == ImageFormat::Jpeg);
+        auto embedded = prepared.decode(budget.clone(), cancel).unwrap();
+        rstd_assert(embedded.width == raw.width && embedded.height == raw.height);
+        rstd_assert(
+            rstd::mem::memcmp(embedded.pixels.data(), raw.pixels.data(), usize(24 * 8 * 4)) == 0);
+    }
     for (bool little : array<bool, 2> { false, true }) {
         for (unsigned orientation = 1; orientation <= 8; ++orientation) {
             auto jpeg =

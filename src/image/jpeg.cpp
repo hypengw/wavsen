@@ -3,6 +3,7 @@ module;
 module wavsen.image;
 
 using namespace rstd::prelude;
+using namespace rstd::literals;
 
 namespace wavsen::image
 {
@@ -127,9 +128,9 @@ auto JpegImage::info() const -> ImageInfo {
 auto JpegImage::decode(Budget budget, const Cancellation& cancel) const
     -> Result<DecodedImage, Error> {
     const auto started = rstd::time::Instant::now();
-    auto       session =
-        rstd_try(ImageSession::open(source_.clone(), budget.clone(), cancel.clone(), limits_));
-    auto decoded = rstd_try(session.next({ .output = DecodeOutput::StraightRgba8 }));
+    auto       session = rstd_try(ImageSession::open_with_decoder(
+        source_.clone(), budget.clone(), cancel.clone(), limits_, "mjpeg"_str));
+    auto       decoded = rstd_try(session.next({ .output = DecodeOutput::StraightRgba8 }));
     if (decoded.is_none() || decoded->width != width_ || decoded->height != height_)
         return Err(Error::Decode);
     if (orientation_ == u32(1)) return Ok(rstd::move(*decoded));
