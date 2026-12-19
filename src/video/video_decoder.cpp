@@ -784,6 +784,7 @@ auto VideoDecoder::open_with_vk(ref<str> path, u32 target_width, u32 target_heig
                                        kind,
                                        &err);
         if (decoder.is_some()) return Ok(rstd::move(decoder).unwrap());
+        if (err.kind == Error::Kind::DecoderUnavailable) return Err(rstd::move(err));
         rstd::log::info("VideoDecoder: hwaccel {} build_internal failed: {} — trying next",
                         hw_accel_name(order[i]),
                         err.message.as_str());
@@ -826,6 +827,7 @@ auto VideoDecoder::open_from_stream(InputStreamFactory make_stream, u32 target_w
                                            FrameKind::VideoToolbox,
                                            &err);
             if (decoder.is_some()) return Ok(rstd::move(decoder).unwrap());
+            if (err.kind == Error::Kind::DecoderUnavailable) return Err(rstd::move(err));
             rstd::log::info("VideoDecoder: VideoToolbox build_internal failed: {} — falling back",
                             err.message.as_str());
         } else {
@@ -919,6 +921,7 @@ auto VideoDecoder::open_from_stream(InputStreamFactory make_stream, u32 target_w
                                        kind,
                                        &err);
         if (decoder.is_some()) return Ok(rstd::move(decoder).unwrap());
+        if (err.kind == Error::Kind::DecoderUnavailable) return Err(rstd::move(err));
         rstd::log::info("VideoDecoder: hwaccel {} build_internal failed: {} — trying next",
                         hw_accel_name(order[i]),
                         err.message.as_str());
@@ -1073,7 +1076,10 @@ auto VideoDecoder::build_internal(InputSpec input, u32 target_width, u32 target_
     }
     if (! dec) dec = avcodec_find_decoder(par->codec_id);
     if (! dec) {
-        fail(err, rstd::format("no decoder for codec {}", avcodec_get_name(par->codec_id)));
+        if (err)
+            *err = Error(
+                rstd::format("FFmpeg has no decoder for codec {}", avcodec_get_name(par->codec_id)),
+                Error::Kind::DecoderUnavailable);
         return None();
     }
     self->state_->cctx.reset(avcodec_alloc_context3(dec));
@@ -1127,7 +1133,15 @@ auto VideoDecoder::build_internal(InputSpec input, u32 target_width, u32 target_
     }
 
     if (int rc = avcodec_open2(self->state_->cctx.get(), dec, nullptr); rc < 0) {
-        fail(err, rstd::format("avcodec_open2: {}", av_err_str(rc).as_str()));
+        if (err)
+            *err =
+                Error(rstd::format("FFmpeg cannot open {} decoder for codec {} (avcodec_open2: {})",
+                                   dec->name,
+                                   avcodec_get_name(par->codec_id),
+                                   av_err_str(rc).as_str()),
+                      requested_kind == FrameKind::Sw && avcodec_decoder_unavailable(dec, rc)
+                          ? Error::Kind::DecoderUnavailable
+                          : Error::Kind::Other);
         return None();
     }
 

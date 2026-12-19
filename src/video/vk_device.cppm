@@ -8,14 +8,19 @@ using namespace rstd::prelude;
 export namespace wavsen::video
 {
 
-// Unified error carrier. Free-form message — callers either log or
-// surface as an opaque diagnostic.
 struct Error {
+    enum class Kind
+    {
+        Other,
+        DecoderUnavailable
+    };
     String message;
+    Kind   kind { Kind::Other };
 
     Error() = default;
     explicit Error(ref<str> value): message(String::make(value)) {}
-    explicit Error(String value): message(rstd::move(value)) {}
+    explicit Error(String value, Kind reason = Kind::Other)
+        : message(rstd::move(value)), kind(reason) {}
 };
 
 // Per-queue-family record exposed to FFmpeg's AVVulkanDeviceContext::qf[].

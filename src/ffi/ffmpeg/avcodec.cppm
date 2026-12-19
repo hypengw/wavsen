@@ -19,6 +19,12 @@ export import wavsen.ffi.ffmpeg.base;
 namespace _wv_avcodec
 {
 
+bool decoder_unavailable(const AVCodec* decoder, int rc) {
+    // The OpenH264 stub fails decoder creation with AVERROR_UNKNOWN.
+    return rc == AVERROR_DECODER_NOT_FOUND || rc == AVERROR(ENOSYS) ||
+           (rc == AVERROR_UNKNOWN && decoder == avcodec_find_decoder_by_name("libopenh264"));
+}
+
 inline constexpr int k_AV_INPUT_BUFFER_PADDING_SIZE = AV_INPUT_BUFFER_PADDING_SIZE;
 #undef AV_INPUT_BUFFER_PADDING_SIZE
 
@@ -103,6 +109,10 @@ export {
 
     using ::avcodec_default_get_format;
     using ::avcodec_get_hw_frames_parameters;
+
+    inline bool avcodec_decoder_unavailable(const AVCodec* decoder, int rc) {
+        return _wv_avcodec::decoder_unavailable(decoder, rc);
+    }
 
     inline int avcodec_prepare_vulkan_decode_frames(AVBufferRef* frames_ref) {
         return _wv_avcodec::prepare_vulkan_decode_frames(frames_ref);
