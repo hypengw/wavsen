@@ -23,10 +23,11 @@ public:
     auto read(u64 offset, rstd::uint8_t* output, usize count) -> Result<empty, Error> {
         if (cancel_.cancelled()) return Err(Error::Cancelled);
         if (started_.elapsed().as_millis() > limits_.operation_ms) return Err(Error::ResourceLimit);
-        if (offset > size_ || u64(count.to_primitive()) > size_ - offset)
-            return Err(Error::InvalidInput);
-        if (offset + u64(count.to_primitive()) > limits_.probe_bytes)
-            return Err(Error::ResourceLimit);
+        const auto bytes = u64(count.to_primitive());
+        if (offset > size_ || bytes > size_ - offset) return Err(Error::InvalidInput);
+        // Large APP segments can be skipped by seeking without reading their payload.
+        if (bytes > limits_.probe_bytes) return Err(Error::ResourceLimit);
+        limits_.probe_bytes -= bytes;
         if (input_.seek(rstd::io::SeekFrom::from_start(offset)).is_err()) return Err(Error::Io);
         usize done;
         while (done < count) {

@@ -279,7 +279,9 @@ auto PreparedImage::open(Source source, const Cancellation& cancel, Limits limit
     Header            header;
     if (identify(slice<u8>::from_raw_parts(reinterpret_cast<const byte*>(magic), usize(3))) ==
         Some(ImageFormat::Jpeg)) {
-        jpeg   = Some(rstd_try(JpegImage::open(source.clone(), cancel, limits)));
+        auto jpeg_limits = limits;
+        jpeg_limits.probe_bytes -= u64(sizeof(magic));
+        jpeg   = Some(rstd_try(JpegImage::open(source.clone(), cancel, jpeg_limits)));
         header = { jpeg->info(), {}, ImageFormat::Jpeg };
     } else {
         header = rstd_try(describe(reader, source));

@@ -175,6 +175,32 @@ void jpeg_orientation(const Budget& budget) {
         rstd_assert(
             rstd::mem::memcmp(embedded.pixels.data(), raw.pixels.data(), usize(24 * 8 * 4)) == 0);
     }
+    {
+        // Extended XMP can place both EXIF and the frame header beyond the first MiB.
+        Vec<u8> bytes;
+        bytes.push(u8(0xff));
+        bytes.push(u8(0xd8));
+        for (int i = 0; i < 17; ++i) {
+            for (auto b : array<int, 4> { 0xff, 0xe1, 0xff, 0xff }) bytes.push(u8(b));
+            bytes.resize(bytes.len() + usize(65533), u8());
+        }
+        auto rotated = oriented(6, true);
+        bytes.extend_from_slice(rotated.as_slice().subslice(usize(2), rotated.len() - usize(2)));
+        auto source   = prepared_source(rstd::move(bytes));
+        auto prepared = PreparedImage::open(source.clone(), cancel).unwrap();
+        rstd_assert(prepared.info().width == u32(8) && prepared.info().height == u32(24));
+        auto decoded  = prepared.decode(budget.clone(), cancel).unwrap();
+        auto expected = JpegImage::open(make_source(rstd::move(rotated)), cancel)
+                            .unwrap()
+                            .decode(budget.clone(), cancel)
+                            .unwrap();
+        rstd_assert(rstd::mem::memcmp(
+                        decoded.pixels.data(), expected.pixels.data(), usize(24 * 8 * 4)) == 0);
+        rstd_assert(
+            PreparedImage::open(source.clone(), cancel, { .probe_bytes = u64(256) }).unwrap_err() ==
+            Error::ResourceLimit);
+        rstd_assert(JpegImage::open(source.clone(), cancel, { .probe_bytes = u64(512) }).is_ok());
+    }
     for (bool little : array<bool, 2> { false, true }) {
         for (unsigned orientation = 1; orientation <= 8; ++orientation) {
             auto jpeg =
@@ -242,8 +268,17 @@ void jpeg_orientation(const Budget& budget) {
         rstd_assert(JpegImage::open(make_source(rstd::move(bytes)), cancel).is_err());
     }
     Limits limits;
-    limits.probe_bytes = u64(32);
+    // SOI, five marker/length pairs, the frame fields and the SOS marker.
+    limits.probe_bytes = u64(2 + 5 * 4 + 5 + 2);
+    rstd_assert(JpegImage::open(make_source(raw_bytes()), cancel, limits).is_ok());
+    --limits.probe_bytes;
     rstd_assert(JpegImage::open(make_source(raw_bytes()), cancel, limits).unwrap_err() ==
+                Error::ResourceLimit);
+    // PreparedImage also reads the three-byte format signature.
+    limits.probe_bytes = u64(32);
+    rstd_assert(PreparedImage::open(prepared_source(raw_bytes()), cancel, limits).is_ok());
+    --limits.probe_bytes;
+    rstd_assert(PreparedImage::open(prepared_source(raw_bytes()), cancel, limits).unwrap_err() ==
                 Error::ResourceLimit);
     limits               = Limits {};
     limits.source_pixels = u64(191);
