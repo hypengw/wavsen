@@ -66,7 +66,7 @@ struct Deadline {
     rstd::time::Instant started = rstd::time::Instant::now();
     u64                 limit;
 
-    bool expired() const { return started.elapsed().as_millis() >= limit; }
+    bool       expired() const { return started.elapsed().as_millis() >= limit; }
     static int interrupted(void* opaque) { return static_cast<Deadline*>(opaque)->expired(); }
 };
 
@@ -111,7 +111,7 @@ auto open_video(ref<str> path, const ProbeOptions& opts, Deadline& deadline)
 
 auto open_decoder(AVStream* stream) -> Result<CodecCtxPtr, Error> {
     auto* parameters = stream->codecpar;
-    auto* decoder = avcodec_find_decoder(parameters->codec_id);
+    auto* decoder    = avcodec_find_decoder(parameters->codec_id);
     if (! decoder) return Err(mk(ErrorKind::DecoderInit, "decoder unavailable"));
     CodecCtxPtr codec(avcodec_alloc_context3(decoder));
     if (! codec || avcodec_parameters_to_context(codec.get(), parameters) < 0)

@@ -1,3 +1,6 @@
+module;
+#include <rstd/macro.hpp>
+
 export module wavsen.audio:file;
 
 import rstd;
@@ -56,18 +59,40 @@ struct MediaInput {
     bool   time_seekable {};
 };
 struct MediaIo {
-    template<class Self, class = void>
+    static constexpr bool use_trait_view = true;
+    template<class Self, class Delegate = void>
     struct Api {
         using Trait = MediaIo;
         auto resolve(const MediaIoRequest& request) -> Result<MediaInput, MediaError> {
             return rstd::trait_call<0>(this, request);
         }
-        void release(u64 lease) noexcept { rstd::trait_call<1>(this, lease); }
-        void keep_alive() { rstd::trait_call<2>(this); }
-        void close() noexcept { rstd::trait_call<3>(this); }
+        void release(u64 lease) noexcept {
+            if constexpr (! rstd::mtp::checking_trait_api<Delegate>) {
+                if constexpr (! rstd::trait_uses_default<1, Api>())
+                    rstd::trait_call<1>(this, lease);
+            }
+        }
+        void keep_alive() {
+            if constexpr (! rstd::mtp::checking_trait_api<Delegate>) {
+                if constexpr (! rstd::trait_uses_default<2, Api>()) rstd::trait_call<2>(this);
+            }
+        }
+        void close() noexcept {
+            if constexpr (! rstd::mtp::checking_trait_api<Delegate>) {
+                if constexpr (! rstd::trait_uses_default<3, Api>()) rstd::trait_call<3>(this);
+            }
+        }
     };
+
+private:
+    RSTD_DETAIL_TRAIT_SLOT(release)
+    RSTD_DETAIL_TRAIT_SLOT(keep_alive)
+    RSTD_DETAIL_TRAIT_SLOT(close)
+
+public:
     template<class T>
-    using Funcs = rstd::TraitFuncs<&T::resolve, &T::release, &T::keep_alive, &T::close>;
+    using Funcs =
+        rstd::TraitFuncs<&T::resolve, release_slot<T>(), keep_alive_slot<T>(), close_slot<T>()>;
 };
 
 // Both contexts and media_io must outlive the opened media and its decoder.
@@ -160,21 +185,3 @@ auto make_stream(ByteStream source, const SoundStream::Desc& desc)
     -> Option<Box<dyn<SoundStreamObject>>>;
 
 } // namespace wavsen::audio
-
-export namespace rstd
-{
-template<class T>
-struct Impl<wavsen::audio::MediaIo, default_tag<T>> : ImplBase<T> {
-    void release(u64) noexcept {}
-    void keep_alive() {}
-    void close() noexcept {}
-};
-
-template<class... Args>
-struct Impl<wavsen::audio::MediaIo, in_class_default_tag<Args...>>
-    : ImplBase<in_class_default_tag<Args...>> {
-    void release(u64) noexcept {}
-    void keep_alive() {}
-    void close() noexcept {}
-};
-} // namespace rstd
