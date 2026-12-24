@@ -147,6 +147,7 @@ enum class ImageFormat
     Png,
     Bmp,
     Gif,
+    Webp,
     Targa,
     Pgm,
     Ppm,

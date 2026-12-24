@@ -67,6 +67,36 @@ auto prepared_gif() -> Vec<u8> {
     return data;
 }
 
+auto prepared_webp_vp8l() -> Vec<u8> {
+    constexpr rstd::uint8_t data[] { 0x52, 0x49, 0x46, 0x46, 0x1e, 0x00, 0x00, 0x00, 0x57, 0x45,
+                                     0x42, 0x50, 0x56, 0x50, 0x38, 0x4c, 0x11, 0x00, 0x00, 0x00,
+                                     0x2f, 0x01, 0x00, 0x00, 0x00, 0x0f, 0xb0, 0xff, 0xf3, 0x1f,
+                                     0xf3, 0x1f, 0x15, 0x32, 0xa2, 0xff, 0x01, 0x00 };
+    return image_bytes(data);
+}
+
+auto prepared_webp_vp8() -> Vec<u8> {
+    constexpr rstd::uint8_t data[] { 0x52, 0x49, 0x46, 0x46, 0x44, 0x00, 0x00, 0x00, 0x57, 0x45,
+                                     0x42, 0x50, 0x56, 0x50, 0x38, 0x20, 0x38, 0x00, 0x00, 0x00,
+                                     0x50, 0x02, 0x00, 0x9d, 0x01, 0x2a, 0x01, 0x00, 0x01, 0x00,
+                                     0x00, 0x00, 0x00, 0x25, 0xa0, 0x02, 0x74, 0xba, 0x01, 0xf8,
+                                     0x01, 0xfa, 0x01, 0xfc, 0x00, 0x07, 0x90, 0x00, 0xfe, 0xff,
+                                     0x6f, 0x56, 0xff, 0xfc, 0xb0, 0xfc, 0x7f, 0x52, 0x79, 0xff,
+                                     0xcb, 0x10, 0xff, 0xff, 0x13, 0xd3, 0x9b, 0xc4, 0x54, 0xf2,
+                                     0xbf, 0xfe, 0x26, 0x40, 0x00, 0x00 };
+    return image_bytes(data);
+}
+
+auto prepared_webp_vp8x() -> Vec<u8> {
+    constexpr rstd::uint8_t data[] { 0x52, 0x49, 0x46, 0x46, 0x30, 0x00, 0x00, 0x00, 0x57, 0x45,
+                                     0x42, 0x50, 0x56, 0x50, 0x38, 0x58, 0x0a, 0x00, 0x00, 0x00,
+                                     0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                     0x56, 0x50, 0x38, 0x4c, 0x11, 0x00, 0x00, 0x00, 0x2f, 0x01,
+                                     0x00, 0x00, 0x00, 0x0f, 0xb0, 0xff, 0xf3, 0x1f, 0xf3, 0x1f,
+                                     0x15, 0x32, 0xa2, 0xff, 0x01, 0x00 };
+    return image_bytes(data);
+}
+
 auto prepared_ppm() -> Vec<u8> {
     auto data = Vec<u8>::from("P6\n# dimensions before pixels\n2 1\n255\n"_str.as_bytes());
     for (int value : array<int, 6> { 255, 0, 0, 0, 255, 0 }) data.push(u8(value));
@@ -247,6 +277,9 @@ void prepared_image_formats(const Budget& budget) {
     fixtures.push({ "bmp"_str, prepared_bmp(), u32(2), u32(1) });
     fixtures.push({ "tga"_str, prepared_tga(), u32(2), u32(1), 128 });
     fixtures.push({ "gif"_str, prepared_gif(), u32(1), u32(1), 255, 255, false });
+    fixtures.push({ "webp-vp8"_str, prepared_webp_vp8(), u32(1), u32(1), 255, 255, false });
+    fixtures.push({ "webp-vp8l"_str, prepared_webp_vp8l(), u32(2), u32(1) });
+    fixtures.push({ "webp-vp8x"_str, prepared_webp_vp8x(), u32(2), u32(1) });
     fixtures.push({ "ppm"_str, prepared_ppm(), u32(2), u32(1) });
     fixtures.push({ "psd"_str, prepared_psd(), u32(2), u32(1) });
     fixtures.push({ "hdr"_str, prepared_hdr(), u32(2), u32(1), 255, 136, true, 224 });
@@ -398,5 +431,22 @@ void prepared_image_description(const Budget& budget) {
     xyze.resize(xyze.len() + usize(8), u8());
     rstd_assert(PreparedImage::open(prepared_source(rstd::move(xyze)), cancel).unwrap_err() ==
                 Error::Unsupported);
+    auto animated_webp       = prepared_webp_vp8x();
+    animated_webp[usize(20)] = u8(0x02);
+    rstd_assert(PreparedImage::identify(animated_webp.as_slice()) == Some(ImageFormat::Webp));
+    rstd_assert(
+        PreparedImage::open(prepared_source(rstd::move(animated_webp)), cancel).unwrap_err() ==
+        Error::Unsupported);
+    auto webp = PreparedImage::open(prepared_source(prepared_webp_vp8l()), cancel).unwrap();
+    rstd_assert(webp.format() == ImageFormat::Webp);
+    auto truncated_webp = prepared_webp_vp8l();
+    truncated_webp.truncate(usize(20));
+    rstd_assert(
+        PreparedImage::open(prepared_source(rstd::move(truncated_webp)), cancel).unwrap_err() ==
+        Error::InvalidInput);
+    auto bad_webp       = prepared_webp_vp8();
+    bad_webp[usize(23)] = u8();
+    rstd_assert(PreparedImage::open(prepared_source(rstd::move(bad_webp)), cancel).unwrap_err() ==
+                Error::InvalidInput);
 }
 } // namespace wavsen::tests::image
