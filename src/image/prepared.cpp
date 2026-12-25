@@ -148,6 +148,44 @@ auto describe(HeaderReader& reader, const Source& source) -> Result<Header, Erro
         return Ok(Header {
             { u32(le16(bytes + 6)), u32(le16(bytes + 8)), u64(1), false }, "gif"_str, format });
     }
+    if (format == ImageFormat::Webp) {
+        rstd_try(reader.read(u64(), bytes, usize(20)));
+        const auto chunk_size = le32(bytes + 16);
+        if (! rstd::mem::memcmp(bytes + 12, "VP8 ", usize(4))) {
+            if (chunk_size < 10) return Err(Error::InvalidInput);
+            rstd_try(reader.read(u64(), bytes, usize(30)));
+            if ((bytes[20] & 1) || bytes[23] != 0x9d || bytes[24] != 0x01 || bytes[25] != 0x2a)
+                return Err(Error::InvalidInput);
+            return Ok(Header {
+                { u32(le16(bytes + 26) & 0x3fff), u32(le16(bytes + 28) & 0x3fff), u64(1), false },
+                "webp"_str,
+                format });
+        }
+        if (! rstd::mem::memcmp(bytes + 12, "VP8L", usize(4))) {
+            if (chunk_size < 5) return Err(Error::InvalidInput);
+            rstd_try(reader.read(u64(), bytes, usize(25)));
+            if (bytes[20] != 0x2f) return Err(Error::InvalidInput);
+            const auto bits = le32(bytes + 21);
+            if (bits >> 29) return Err(Error::Unsupported);
+            return Ok(Header {
+                { u32((bits & 0x3fffU) + 1U), u32(((bits >> 14) & 0x3fffU) + 1U), u64(1), false },
+                "webp"_str,
+                format });
+        }
+        if (! rstd::mem::memcmp(bytes + 12, "VP8X", usize(4))) {
+            if (chunk_size != 10) return Err(Error::InvalidInput);
+            rstd_try(reader.read(u64(), bytes, usize(30)));
+            if (bytes[20] & 0x02) return Err(Error::Unsupported);
+            const auto width  = (rstd::uint32_t(bytes[24]) | (rstd::uint32_t(bytes[25]) << 8) |
+                                 (rstd::uint32_t(bytes[26]) << 16)) +
+                                1U;
+            const auto height = (rstd::uint32_t(bytes[27]) | (rstd::uint32_t(bytes[28]) << 8) |
+                                 (rstd::uint32_t(bytes[29]) << 16)) +
+                                1U;
+            return Ok(Header { { u32(width), u32(height), u64(1), false }, "webp"_str, format });
+        }
+        return Err(Error::InvalidInput);
+    }
     if (format == ImageFormat::Psd) {
         rstd_try(reader.read(u64(), bytes, usize(26)));
         if (bytes[3] != 'S' || be16(bytes + 4) != 1) return Err(Error::InvalidInput);
@@ -225,6 +263,9 @@ auto PreparedImage::identify(slice<u8> bytes) -> Option<ImageFormat> {
     if (matches("\x89PNG\r\n\x1a\n", usize(8))) return Some(ImageFormat::Png);
     if (matches("BM", usize(2))) return Some(ImageFormat::Bmp);
     if (matches("GIF87a", usize(6)) || matches("GIF89a", usize(6))) return Some(ImageFormat::Gif);
+    if (bytes.len() >= usize(12) && ! rstd::mem::memcmp(p, "RIFF", usize(4)) &&
+        ! rstd::mem::memcmp(p + 8, "WEBP", usize(4)))
+        return Some(ImageFormat::Webp);
     if (matches("8BPS", usize(4))) return Some(ImageFormat::Psd);
     if (bytes.len() >= usize(3) && p[0] == 'P' && space(p[2])) {
         if (p[1] == '5') return Some(ImageFormat::Pgm);
